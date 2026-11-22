@@ -59,7 +59,8 @@
   function locText(it) {
     var s = spotById[it.spotId];
     if (!s) return '未指定位置';
-    return s.name + (it.slot ? '・第 ' + it.slot + ' 層' : '');
+    var sec = HS.itemSection(it, s);
+    return s.name + (sec ? '・' + sec.name : '');
   }
   function enrich(it) {
     var t = now();
@@ -190,33 +191,37 @@
       var lowN = gr.rows.filter(function (r) { return r.low; }).length;
       var open = openSpot === s.id;
       var inner = '';
+      var secs = HS.spotSections(s);
       if (open) {
-        for (var l = 1; l <= s.layers; l++) {
-          inner += layerHtml('第 ' + l + ' 層', gr.rows.filter(function (r) { return r.it.slot === l; }), s.id, l);
-        }
-        var noLayer = gr.rows.filter(function (r) { return !r.it.slot || r.it.slot > s.layers; });
-        if (noLayer.length) inner += layerHtml('未指定層', noLayer, s.id, 0);
+        var placed = {};
+        secs.forEach(function (sec) {
+          var rs = gr.rows.filter(function (r) { return HS.itemSectionRef(r.it) === sec.id; });
+          rs.forEach(function (r) { placed[r.it.id] = 1; });
+          inner += layerHtml(sec.name, rs);
+        });
+        var rest = gr.rows.filter(function (r) { return !placed[r.it.id]; });
+        if (rest.length || !secs.length) inner += layerHtml(secs.length ? '未指定位置' : '', rest);
       }
       return '<div class="spot' + (open ? ' open' : '') + '">' +
         '<div class="spot-head" data-action="toggle-spot" data-id="' + esc(s.id) + '">' +
           '<div class="spot-name">' + esc(s.name) + ' <span class="pill">' + gr.rows.length + '</span>' +
             (lowN ? ' <span class="pill red">' + lowN + ' 項要補</span>' : '') + '</div>' +
-          '<div class="spot-meta">' + s.layers + ' 層 <span class="chev">' + (open ? '▴' : '▾') + '</span></div>' +
+          '<div class="spot-meta">' + (secs.length ? secs.length + ' 個位置' : '') + ' <span class="chev">' + (open ? '▴' : '▾') + '</span></div>' +
         '</div>' +
         (open ? '<div class="spot-body">' + inner +
-          '<div class="spot-actions"><button type="button" class="btn small" data-action="edit-spot" data-id="' + esc(s.id) + '">✏️ 改名／層數／刪除</button>' +
+          '<div class="spot-actions"><button type="button" class="btn small" data-action="edit-spot" data-id="' + esc(s.id) + '">✏️ 編輯名稱與位置</button>' +
           '<button type="button" class="btn small" data-action="add" data-spot="' + esc(s.id) + '">＋ 在這裡新增用品</button></div></div>' : '') +
         '</div>';
     }).join('');
     if (none.length) {
       html += '<div class="spot open"><div class="spot-head"><div class="spot-name">未指定位置 <span class="pill">' + none.length + '</span></div></div>' +
-        '<div class="spot-body">' + layerHtml('', none, '', 0) + '</div></div>';
+        '<div class="spot-body">' + layerHtml('', none) + '</div></div>';
     }
     if (!data.spots.length) html += '<div class="empty">還沒有收納點，按「新增收納點」開始，例如冰箱、洗手台。</div>';
     box.innerHTML = html;
   }
-  function layerHtml(title, rows, spotId, layer) {
-    return '<div class="layer">' + (title ? '<div class="layer-title">' + title + '</div>' : '') +
+  function layerHtml(title, rows) {
+    return '<div class="layer">' + (title ? '<div class="layer-title">' + esc(title) + '</div>' : '') +
       (rows.length ? rows.map(function (r) {
         return '<button type="button" class="chip' + (r.low ? ' low' : '') + '" data-action="edit" data-id="' + esc(r.it.id) + '">' +
           iconOf(r.it) + ' ' + esc(r.it.name) + ' <b>' + HS.fmtQty(r.cur) + '</b>' + esc(r.it.unit) + '</button>';
@@ -406,11 +411,19 @@
       return '<option value="' + esc(s.id) + '"' + (s.id === sel ? ' selected' : '') + '>' + esc(s.name) + '</option>';
     }).join('');
   }
-  function slotOptions(spotId, sel) {
+  function sectionOptions(spotId, sel) {
     var s = spotById[spotId];
-    var html = '<option value="0">未指定層</option>';
-    if (s) for (var i = 1; i <= s.layers; i++) html += '<option value="' + i + '"' + (i === sel ? ' selected' : '') + '>第 ' + i + ' 層</option>';
+    var secs = HS.spotSections(s);
+    var html = '<option value="">未指定</option>';
+    secs.forEach(function (sec) {
+      html += '<option value="' + esc(sec.id) + '"' + (sec.id === sel ? ' selected' : '') + '>' + esc(sec.name) + '</option>';
+    });
     return html;
+  }
+  // 品項目前在收納點裡的位置 id（找不到就當未指定）
+  function curSectionId(it) {
+    var sec = HS.itemSection(it, spotById[it.spotId]);
+    return sec ? sec.id : '';
   }
 
   function openItemEditor(id, preset) {
@@ -418,9 +431,10 @@
     if (id && !it) return;
     preset = preset || {};
     var isNew = !it;
-    var base = it || { name: preset.name || '', category: '其他', qty: 1, unit: '個', threshold: 1, spotId: preset.spotId || '', slot: 0, note: '', rateDays: 0, rateAmount: 0, buyAmount: 0 };
+    var base = it || { name: preset.name || '', category: '其他', qty: 1, unit: '個', threshold: 1, spotId: preset.spotId || '', slot: 0, sectionId: preset.sectionId || '', note: '', rateDays: 0, rateAmount: 0, buyAmount: 0 };
     var cur = it ? HS.round2(HS.currentQty(it, now())) : base.qty;
     var auto = HS.rate(base) > 0;
+    var baseSection = curSectionId(base);
     var html =
       '<h2>' + (isNew ? '新增用品' : '編輯用品') + '</h2>' +
       '<form id="itemForm" autocomplete="off">' +
@@ -437,7 +451,7 @@
       '<p class="hint">數量小於或等於門檻時會變紅字，並出現在採購清單。</p>' +
       '<div class="grid2">' +
         '<label>收納點<select name="spotId">' + spotOptions(base.spotId) + '</select></label>' +
-        '<label>層／格<select name="slot">' + slotOptions(base.spotId, base.slot) + '</select></label>' +
+        '<label>位置<select name="sectionId">' + sectionOptions(base.spotId, baseSection) + '</select></label>' +
       '</div>' +
       '<label class="switch"><input type="checkbox" name="auto"' + (auto ? ' checked' : '') + '> 自動扣量（依使用速度每天自動減少）</label>' +
       '<div class="auto-row"' + (auto ? '' : ' hidden') + '>每 <input name="rateDays" type="number" inputmode="decimal" step="any" min="0" value="' + (base.rateDays || 30) + '"> 天用 ' +
@@ -452,7 +466,7 @@
       '</div></form>';
     openSheet(html, function (root) {
       var f = $('#itemForm', root);
-      f.spotId.addEventListener('change', function () { f.slot.innerHTML = slotOptions(f.spotId.value, 0); });
+      f.spotId.addEventListener('change', function () { f.sectionId.innerHTML = sectionOptions(f.spotId.value, ''); });
       f.auto.addEventListener('change', function () { $('.auto-row', root).hidden = !f.auto.checked; });
       f.unit.addEventListener('input', function () { $('.unit-echo', root).textContent = f.unit.value; });
       if (isNew) setTimeout(function () { if (!f.name.value) f.name.focus(); }, 50);
@@ -475,7 +489,7 @@
           unit: f.unit.value.trim(),
           threshold: HS.num(f.threshold.value),
           spotId: f.spotId.value,
-          slot: parseInt(f.slot.value, 10) || 0,
+          sectionId: f.sectionId.value,
           note: f.note.value.trim(),
           rateDays: f.auto.checked ? HS.num(f.rateDays.value) : 0,
           rateAmount: f.auto.checked ? HS.num(f.rateAmount.value) : 0,
@@ -484,13 +498,14 @@
         var newQty = HS.round2(HS.num(f.qty.value));
         var patch = {};
         var changes = [];
-        var labels = { name: '名稱', category: '分類', unit: '單位', threshold: '門檻', spotId: '位置', slot: '層', note: '備註', rateDays: '扣量', rateAmount: '扣量', buyAmount: '購買量' };
+        var labels = { name: '名稱', category: '分類', unit: '單位', threshold: '門檻', spotId: '位置', sectionId: '位置', note: '備註', rateDays: '扣量', rateAmount: '扣量', buyAmount: '購買量' };
         if (isNew) {
-          patch = v; patch.qty = newQty;
-          changes.push(HS.fmtQty(newQty) + ' ' + v.unit + '・' + (spotById[v.spotId] ? spotById[v.spotId].name : '未指定位置'));
+          patch = v; patch.qty = newQty; patch.slot = 0;
+          changes.push(HS.fmtQty(newQty) + ' ' + v.unit + '・' + locText({ spotId: v.spotId, sectionId: v.sectionId }));
         } else {
           Object.keys(v).forEach(function (k) {
-            if (v[k] !== base[k]) { patch[k] = v[k]; if (changes.indexOf(labels[k]) < 0) changes.push(labels[k]); }
+            var old = k === 'sectionId' ? baseSection : base[k];
+            if (v[k] !== old) { patch[k] = v[k]; if (changes.indexOf(labels[k]) < 0) changes.push(labels[k]); }
           });
           // 只有數量真的被改過才重設（避免自動扣量的小數被覆蓋）
           if (newQty !== HS.round2(cur)) { patch.qty = newQty; changes.unshift('數量 ' + HS.fmtQty(cur) + ' → ' + HS.fmtQty(newQty)); }
@@ -509,13 +524,22 @@
   function openSpotEditor(id) {
     var s = id ? spotById[id] : null;
     var isNew = !s;
+    var orig = s ? HS.spotSections(s) : [];
+    // 編輯中的位置清單；按「儲存」才會送出，按「取消」不會改到任何東西
+    var secs = orig.map(function (x) { return { id: x.id, name: x.name }; });
+    var counts = {};
+    if (s) data.items.forEach(function (it) {
+      if (it.spotId === s.id) { var r = HS.itemSectionRef(it); counts[r] = (counts[r] || 0) + 1; }
+    });
     var html = '<h2>' + (isNew ? '新增收納點' : '編輯收納點') + '</h2>' +
       '<form id="spotForm" autocomplete="off">' +
       '<label>名稱<input name="name" required maxlength="20" value="' + esc(s ? s.name : '') + '" placeholder="例如：冰箱、洗手台下"></label>' +
-      '<label>層數／格數<div class="stepper"><button type="button" data-step="-1">−</button>' +
-      '<input name="layers" type="number" inputmode="numeric" min="1" max="50" value="' + (s ? s.layers : 2) + '">' +
-      '<button type="button" data-step="1">＋</button></div></label>' +
-      (s ? '<p class="hint">層數變少時，原本放在被移除層的東西會改成「未指定層」。刪除收納點時，裡面的東西會改成「未指定位置」，不會被刪掉。</p>' : '') +
+      '<div class="sec-edit-title">裡面的位置 <small>自己取名，例如：上層、門邊、蔬果室</small></div>' +
+      '<div id="secList"></div>' +
+      '<div class="sec-add"><input id="secNew" maxlength="30" placeholder="新增位置，例如：門邊" enterkeyhint="done">' +
+        '<button type="button" class="btn small" data-sec="add">＋ 新增</button></div>' +
+      '<p class="hint">用 ↑ ↓ 調整順序。改名不會影響裡面的東西；刪掉某個位置時，放在那裡的東西會變成「未指定位置」，不會被刪除。' +
+        (s ? '刪除整個收納點時，裡面的東西會改成「未指定位置」。' : '') + '</p>' +
       '<div class="actions">' +
         (isNew ? '' : '<button type="button" class="btn danger" data-action="del-spot">刪除</button>') +
         '<button type="button" class="btn" data-action="close">取消</button>' +
@@ -523,11 +547,49 @@
       '</div></form>';
     openSheet(html, function (root) {
       var f = $('#spotForm', root);
+      var list = $('#secList', root);
+      var addInput = $('#secNew', root);
       var delArmed = false;
+      function readInputs() {
+        var ins = list.querySelectorAll('.sec-name');
+        for (var i = 0; i < ins.length; i++) if (secs[i]) secs[i].name = ins[i].value;
+      }
+      function drawList() {
+        if (!secs.length) { list.innerHTML = '<div class="sec-empty">還沒有位置，東西會直接放在「' + esc(f.name.value.trim() || '這個收納點') + '」裡。</div>'; return; }
+        list.innerHTML = secs.map(function (x, i) {
+          var c = counts[x.id] || 0;
+          return '<div class="sec-row" data-i="' + i + '">' +
+            '<input class="sec-name" maxlength="30" value="' + esc(x.name) + '" placeholder="位置名稱" aria-label="位置名稱">' +
+            '<span class="sec-count">' + (c ? c + ' 件' : '') + '</span>' +
+            '<button type="button" data-sec="up" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" data-sec="down" aria-label="下移"' + (i === secs.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" data-sec="del" class="del" aria-label="刪除這個位置">✕</button></div>';
+        }).join('');
+      }
+      function addSection() {
+        var n = addInput.value.trim();
+        if (!n) { addInput.focus(); return; }
+        readInputs();
+        secs.push({ id: Sync.newId('x'), name: n.slice(0, 30) });
+        addInput.value = '';
+        drawList();
+        addInput.focus();
+      }
+      drawList();
+      addInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addSection(); }
+      });
       root.addEventListener('click', function (e) {
-        var st = e.target.closest('[data-step]');
-        if (st) {
-          f.layers.value = Math.min(50, Math.max(1, (parseInt(f.layers.value, 10) || 1) + parseInt(st.getAttribute('data-step'), 10)));
+        var sb = e.target.closest('[data-sec]');
+        if (sb) {
+          var act = sb.getAttribute('data-sec');
+          if (act === 'add') { addSection(); return; }
+          readInputs();
+          var i = parseInt(sb.closest('.sec-row').getAttribute('data-i'), 10);
+          if (act === 'up' && i > 0) secs.splice(i - 1, 0, secs.splice(i, 1)[0]);
+          if (act === 'down' && i < secs.length - 1) secs.splice(i + 1, 0, secs.splice(i, 1)[0]);
+          if (act === 'del') secs.splice(i, 1);
+          drawList();
           return;
         }
         var b = e.target.closest('[data-action="del-spot"]');
@@ -543,20 +605,40 @@
         e.preventDefault();
         var name = f.name.value.trim();
         if (!name) return;
-        var layers = Math.min(50, Math.max(1, parseInt(f.layers.value, 10) || 1));
-        var patch = {};
+        readInputs();
+        var pendingNew = addInput.value.trim(); // 打了名字但忘了按「新增」也一起存
+        if (pendingNew) secs.push({ id: Sync.newId('x'), name: pendingNew.slice(0, 30) });
+        var finalSecs = HS.cleanSections(secs.map(function (x) { return { id: x.id, name: x.name.trim() }; }));
         var changes = [];
+        var oldById = {};
+        orig.forEach(function (x) { oldById[x.id] = x.name; });
+        var keep = {};
+        finalSecs.forEach(function (x) {
+          keep[x.id] = 1;
+          if (!(x.id in oldById)) changes.push('新增位置「' + x.name + '」');
+          else if (oldById[x.id] !== x.name) changes.push('位置「' + oldById[x.id] + '」改名為「' + x.name + '」');
+        });
+        orig.forEach(function (x) { if (!keep[x.id]) changes.push('移除位置「' + x.name + '」'); });
+        var oldOrder = orig.filter(function (x) { return keep[x.id]; }).map(function (x) { return x.id; }).join(',');
+        var newOrder = finalSecs.filter(function (x) { return x.id in oldById; }).map(function (x) { return x.id; }).join(',');
+        if (oldOrder !== newOrder) changes.push('調整位置順序');
+        var secsChanged = isNew || HS.serializeSections(finalSecs) !== HS.serializeSections(orig);
+        var patch = {};
         if (isNew) {
           var maxOrder = data.spots.reduce(function (m, x) { return Math.max(m, x.order || 0); }, 0);
-          patch = { name: name, layers: layers, order: maxOrder + 1 };
-          changes.push(layers + ' 層');
-        } else {
-          if (name !== s.name) { patch.name = name; changes.push('改名 ' + s.name + ' → ' + name); }
-          if (layers !== s.layers) { patch.layers = layers; changes.push('層數 ' + s.layers + ' → ' + layers); }
-          if (!changes.length) { closeSheet(); return; }
+          patch = { name: name, order: maxOrder + 1 };
+          changes = [finalSecs.length ? '位置：' + finalSecs.map(function (x) { return x.name; }).join('、') : '沒有分位置'];
+        } else if (name !== s.name) {
+          patch.name = name;
+          changes.unshift('改名 ' + s.name + ' → ' + name);
         }
+        if (secsChanged) {
+          patch.sections = finalSecs;
+          patch.layers = Math.max(1, finalSecs.length); // 給還沒更新的舊版畫面看
+        }
+        if (!Object.keys(patch).length) { closeSheet(); return; }
         var newId = isNew ? Sync.newId('s') : s.id;
-        Sync.push({ type: 'spot.upsert', id: newId, patch: patch, summary: changes.join('、') });
+        Sync.push({ type: 'spot.upsert', id: newId, patch: patch, summary: changes.join('、').slice(0, 290) });
         if (isNew) openSpot = newId;
         closeSheet();
         toast(isNew ? '已新增收納點「' + name + '」' : '已儲存');

@@ -24,16 +24,18 @@ var HS = (function () {
     ['qtySetAt', 'num', '數量設定時間'],
     ['updatedAt', 'num', '更新時間'],
     ['updatedBy', 'text', '更新者'],
-    ['deleted', 'bool', '已刪除']
+    ['deleted', 'bool', '已刪除'],
+    ['sectionId', 'text', '位置ID']   // 收納點裡的哪個位置（對應收納點「位置清單」的 id）
   ];
   var SPOT_FIELDS = [
     ['id', 'text', 'ID'],
     ['name', 'text', '名稱'],
-    ['layers', 'num', '層數'],
+    ['layers', 'num', '層數'],        // 舊版欄位：沒有位置清單時，顯示成第 1～N 層
     ['order', 'num', '排序'],
     ['updatedAt', 'num', '更新時間'],
     ['updatedBy', 'text', '更新者'],
-    ['deleted', 'bool', '已刪除']
+    ['deleted', 'bool', '已刪除'],
+    ['sections', 'json', '位置清單']  // [{"id":"x1","name":"門邊"}, ...]，空白代表舊資料
   ];
   var LOG_FIELDS = [
     ['at', 'num', '時間戳'],
@@ -46,8 +48,10 @@ var HS = (function () {
   ];
   // 使用者可以修改的欄位（id、時間、更新者由系統填）
   var ITEM_EDITABLE = ['name', 'category', 'qty', 'unit', 'threshold', 'spotId', 'slot', 'note',
-    'rateDays', 'rateAmount', 'buyAmount', 'deleted'];
-  var SPOT_EDITABLE = ['name', 'layers', 'order', 'deleted'];
+    'rateDays', 'rateAmount', 'buyAmount', 'deleted', 'sectionId'];
+  var SPOT_EDITABLE = ['name', 'layers', 'order', 'deleted', 'sections'];
+  var MAX_SECTIONS = 40;
+  var SECTION_NAME_MAX = 30;
   var DEFAULT_CATEGORIES = ['衛浴', '廚房', '清潔', '食品', '其他'];
 
   function num(v, def) {
@@ -72,7 +76,68 @@ var HS = (function () {
   function coerce(type, v) {
     if (type === 'num') return num(v, 0);
     if (type === 'bool') return v === true || v === 'TRUE' || v === 'true' || v === 1 || v === '1';
+    if (type === 'json') return str(v, 6000);
     return str(v, 500);
+  }
+
+  /* ---------- 收納點裡的位置（使用者自己命名，例如「門邊」「蔬果室」） ----------
+   * 收納點的 sections 存成 JSON 文字：[{id, name}, ...]，順序就是顯示順序。
+   * 品項用 sectionId 指到其中一個位置，所以改名不必動到品項。
+   * 舊資料相容：sections 空白時，依 layers 產生「第 1 層」…「第 N 層」，id 為 L1…LN；
+   * 舊品項的 slot = n 對應到 id「Ln」。使用者第一次編輯後，L1…LN 這些 id 會保留下來。
+   */
+  function cleanSections(v) {
+    var arr = v;
+    if (typeof v === 'string') {
+      if (!v.trim()) return [];
+      try { arr = JSON.parse(v); } catch (e) { return []; }
+    }
+    if (!Array.isArray(arr)) return [];
+    var out = [], seen = {};
+    for (var i = 0; i < arr.length && out.length < MAX_SECTIONS; i++) {
+      var e = arr[i];
+      if (typeof e === 'string') e = { name: e };
+      if (!e || typeof e !== 'object') continue;
+      var name = str(e.name, SECTION_NAME_MAX);
+      if (!name) continue;
+      var id = str(e.id, 40).replace(/[^A-Za-z0-9_-]/g, '');
+      if (!id || seen[id]) {
+        var n = out.length + 1;
+        do { id = 'n' + n++; } while (seen[id]);
+      }
+      seen[id] = true;
+      out.push({ id: id, name: name });
+    }
+    return out;
+  }
+  function serializeSections(list) { return JSON.stringify(cleanSections(list)); }
+  function legacySections(layers) {
+    var out = [];
+    var n = Math.min(50, Math.max(0, Math.round(num(layers))));
+    for (var i = 1; i <= n; i++) out.push({ id: 'L' + i, name: '第 ' + i + ' 層' });
+    return out;
+  }
+  // 收納點目前的位置清單
+  function spotSections(spot) {
+    if (!spot) return [];
+    if (typeof spot.sections === 'string' && spot.sections.trim()) return cleanSections(spot.sections);
+    if (Array.isArray(spot.sections)) return cleanSections(spot.sections);
+    return legacySections(spot.layers);
+  }
+  // 品項指到的位置 id（含舊版 slot 相容）
+  function itemSectionRef(item) {
+    if (!item) return '';
+    if (item.sectionId) return String(item.sectionId);
+    var sl = Math.round(num(item.slot));
+    return sl > 0 ? 'L' + sl : '';
+  }
+  // 品項所在的位置物件；找不到（未指定或已被刪除）回傳 null
+  function itemSection(item, spot) {
+    var ref = itemSectionRef(item);
+    if (!ref || !spot) return null;
+    var list = spotSections(spot);
+    for (var i = 0; i < list.length; i++) if (list[i].id === ref) return list[i];
+    return null;
   }
 
   // 每天消耗量（沒設定自動扣量時回傳 0）
@@ -119,7 +184,8 @@ var HS = (function () {
     for (var i = 0; i < allowed.length; i++) {
       var k = allowed[i];
       if (Object.prototype.hasOwnProperty.call(patch, k)) {
-        var v = coerce(types[k], patch[k]);
+        var v = k === 'sections' ? serializeSections(patch[k]) : coerce(types[k], patch[k]);
+        if (k === 'sectionId') v = str(v, 40).replace(/[^A-Za-z0-9_-]/g, '');
         if (types[k] === 'num') {
           v = Math.max(0, v);
           if (k === 'layers' || k === 'slot') v = Math.min(50, Math.round(v));
@@ -186,6 +252,9 @@ var HS = (function () {
         item.qty = round2(currentQty(item, now));
         item.qtySetAt = now;
       }
+      // 舊版畫面只送 slot，或換了收納點卻沒指定位置：清掉舊的位置 id，避免指到別的收納點
+      if ('sectionId' in p) p.slot = 0; // 新版畫面：以 sectionId 為準，不再看舊的 slot
+      else if ('slot' in p || ('spotId' in p && p.spotId !== item.spotId)) p.sectionId = '';
       for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) item[k] = p[k];
       item.updatedAt = now;
       item.updatedBy = who;
@@ -224,12 +293,19 @@ var HS = (function () {
       spot.updatedBy = who;
       target = spot.name;
       changed.push({ kind: 'spot', id: id });
-      // 層數變少時，放在被移除層的東西改成「未指定層」
-      for (var iid in state.items) {
-        var it = state.items[iid];
-        if (it.spotId === id && it.slot > spot.layers) {
-          it.slot = 0; it.updatedAt = now; it.updatedBy = who;
-          changed.push({ kind: 'item', id: iid });
+      // 位置被移除（或舊版層數變少）時，原本放在那裡的東西改成「未指定位置」，品項本身保留
+      if ('sections' in sp || 'layers' in sp) {
+        var valid = {};
+        var secs = spotSections(spot);
+        for (var si = 0; si < secs.length; si++) valid[secs[si].id] = true;
+        for (var iid in state.items) {
+          var it = state.items[iid];
+          if (it.spotId !== id) continue;
+          var ref = itemSectionRef(it);
+          if (ref && !valid[ref]) {
+            it.slot = 0; it.sectionId = ''; it.updatedAt = now; it.updatedBy = who;
+            changed.push({ kind: 'item', id: iid });
+          }
         }
       }
     } else if (op.type === 'spot.delete') {
@@ -245,7 +321,7 @@ var HS = (function () {
       for (var iid2 in state.items) {
         var it2 = state.items[iid2];
         if (it2.spotId === id) {
-          it2.spotId = ''; it2.slot = 0; it2.updatedAt = now; it2.updatedBy = who;
+          it2.spotId = ''; it2.slot = 0; it2.sectionId = ''; it2.updatedAt = now; it2.updatedBy = who;
           changed.push({ kind: 'item', id: iid2 });
         }
       }
@@ -284,6 +360,12 @@ var HS = (function () {
     suggestBuy: suggestBuy,
     fmtQty: fmtQty,
     sanitizePatch: sanitizePatch,
+    cleanSections: cleanSections,
+    serializeSections: serializeSections,
+    legacySections: legacySections,
+    spotSections: spotSections,
+    itemSectionRef: itemSectionRef,
+    itemSection: itemSection,
     applyOp: applyOp
   };
   return api;

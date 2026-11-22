@@ -6,7 +6,7 @@
 var Sync = (function () {
   var K_CACHE = 'hs_cache_v1';
   var K_QUEUE = 'hs_queue_v1';
-  var K_DEMO = 'hs_demo_server_v1';
+  var K_DEMO = 'hs_demo_server_v2'; // v2：收納點改成自訂位置名稱
   var POLL_MS = 30000;
 
   var listeners = [];
@@ -72,17 +72,26 @@ var Sync = (function () {
   /* ---------- 後端：示範模式（資料只存在這台裝置） ---------- */
   function demoSeed() {
     var now = Date.now();
-    var spots = [['冰箱', 3], ['洗手台', 2], ['淋浴間', 2], ['流理臺', 3], ['儲藏櫃', 4]].map(function (d, i) {
-      return { id: 'demo-s' + (i + 1), name: d[0], layers: d[1], order: i + 1, updatedAt: now, updatedBy: '示範', deleted: false };
+    var spotDefs = [
+      ['冰箱', ['冷藏上層', '冷藏下層', '蔬果室', '門邊', '冷凍庫']],
+      ['洗手台', ['檯面', '鏡櫃', '下方櫃子']],
+      ['淋浴間', ['置物架', '地上']],
+      ['流理臺', ['上櫃', '下櫃', '抽屜']],
+      ['儲藏櫃', ['上層', '中層', '下層']]
+    ];
+    var spots = spotDefs.map(function (d, i) {
+      var secs = d[1].map(function (n, k) { return { id: 'd' + (k + 1), name: n }; });
+      return { id: 'demo-s' + (i + 1), name: d[0], layers: secs.length, order: i + 1, updatedAt: now, updatedBy: '示範',
+        deleted: false, sections: JSON.stringify(secs) };
     });
-    // [名稱, 分類, 數量, 單位, 門檻, 收納點, 層, 扣量天數, 扣量數量, 備註]
+    // [名稱, 分類, 數量, 單位, 門檻, 收納點, 第幾個位置, 扣量天數, 扣量數量, 備註]
     var rows = [
       ['火腿', '食品', 1.93, '個', 2, 1, 2, 3, 1, ''],
       ['沐浴乳', '衛浴', 1, '瓶', 1, 3, 1, 0, 0, ''],
       ['洗髮精', '衛浴', 1, '瓶', 1, 3, 1, 0, 0, '買無矽靈的'],
       ['洗碗精', '清潔', 0.7, '瓶', 0.2, 4, 1, 400, 1, ''],
-      ['貓砂（木薯砂）', '其他', 4, '包', 1, 5, 4, 0, 0, ''],
-      ['蛋', '食品', 21, '顆', 6, 1, 1, 1, 1, ''],
+      ['貓砂（木薯砂）', '其他', 4, '包', 1, 5, 3, 0, 0, ''],
+      ['蛋', '食品', 21, '顆', 6, 1, 4, 1, 1, ''],
       ['起司片', '食品', 5, '片', 2, 1, 2, 0, 0, ''],
       ['食用油', '廚房', 470, 'ml', 100, 4, 2, 0, 0, ''],
       ['牙膏', '衛浴', 3, '條', 1, 2, 1, 0, 0, ''],
@@ -92,7 +101,7 @@ var Sync = (function () {
     var items = rows.map(function (r, i) {
       return {
         id: 'demo-i' + (i + 1), name: r[0], category: r[1], qty: r[2], unit: r[3], threshold: r[4],
-        spotId: 'demo-s' + r[5], slot: r[6], note: r[9], rateDays: r[7], rateAmount: r[8], buyAmount: 0,
+        spotId: 'demo-s' + r[5], slot: 0, sectionId: 'd' + r[6], note: r[9], rateDays: r[7], rateAmount: r[8], buyAmount: 0,
         qtySetAt: now, updatedAt: now, updatedBy: '示範', deleted: false
       };
     });

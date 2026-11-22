@@ -230,3 +230,21 @@ input, select { font: inherit; color: inherit; }
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .me b { flex: 1; }
+
+/* 收納點編輯：自訂位置名稱 */
+.sec-edit-title { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+.sec-edit-title small { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 4px; }
+#secList { display: flex; flex-direction: column; gap: 6px; }
+.sec-row { display: flex; align-items: center; gap: 6px; }
+.sec-row .sec-name { flex: 1; min-width: 0; margin-top: 0 !important; }
+.sec-row button { width: 38px; height: 40px; flex: none; border: 1px solid var(--line); background: #fff; border-radius: 10px; font-size: 16px; }
+.sec-row button:disabled { opacity: .35; }
+.sec-row button.del { color: var(--red); }
+.sec-count { flex: none; width: 30px; text-align: right; font-size: 12px; color: var(--muted); }
+.sec-empty { font-size: 13px; color: var(--muted); padding: 6px 0; }
+.sec-add { display: flex; gap: 6px; margin-top: 8px; }
+.sec-add input { flex: 1; min-width: 0; margin-top: 0 !important; }
+.sec-add .btn { flex: none; }
+.sec-row .sec-name, .sec-add input {
+  padding: 9px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink);
+}

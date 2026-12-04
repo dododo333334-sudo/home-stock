@@ -196,13 +196,13 @@ input, select { font: inherit; color: inherit; }
 }
 
 .sheet {
-  position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, .4);
+  position: fixed; inset: 0; z-index: 70; background: rgba(15, 23, 42, .4);
   display: flex; align-items: flex-end; justify-content: center;
 }
 .sheet-panel {
   width: 100%; max-width: 640px; max-height: 92vh; overflow-y: auto;
   background: #fff; border-radius: 18px 18px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
-  transform: translateY(30px); transition: transform .18s ease;
+  transform: translateY(48px); transition: transform .42s cubic-bezier(0.22, 1.4, 0.36, 1);
 }
 .sheet.show .sheet-panel { transform: none; }
 .sheet h2 { margin: 0 0 12px; font-size: 18px; }
@@ -248,3 +248,21 @@ input, select { font: inherit; color: inherit; }
 .sec-row .sec-name, .sec-add input {
   padding: 9px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink);
 }
+
+/* 補貨數量輸入 */
+#restockForm .stepper { margin-top: 6px; }
+#restockForm .stepper input {
+  flex: 1; width: auto; min-width: 0; font-size: 28px; font-weight: 600; height: 52px;
+}
+#restockForm .stepper button { width: 52px; height: 52px; font-size: 24px; }
+#restockForm .stepper button:active { transform: scale(0.92); }
+.field-err { color: var(--red); font-size: 13px; margin: -2px 0 8px; }
+.sheet input.invalid { border-color: var(--red); background: #fff6f6; }
+.btn.busy, .btn.is-done { min-width: 112px; pointer-events: none; }
+.btn.is-done { background: var(--green); border-color: var(--green); color: #fff; }
+.spin {
+  display: inline-block; width: 18px; height: 18px; vertical-align: -3px;
+  border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+  border-radius: 50%; animation: spin .65s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

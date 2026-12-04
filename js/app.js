@@ -260,11 +260,11 @@
           '<div class="mid"><div class="nm">' + esc(it.name) + '</div>' +
           '<div class="sub">剩 ' + HS.fmtQty(r.cur) + ' ' + esc(it.unit) + '・門檻 ' + HS.fmtQty(it.threshold) + '・📍 ' + esc(locText(it)) + '</div></div>' +
           '<div class="buy">建議買<br><b>' + HS.fmtQty(r.buy) + '</b> ' + esc(it.unit) + '</div>' +
-          '<button type="button" class="btn small" data-action="bought" data-id="' + esc(it.id) + '" data-amt="' + r.buy + '">買到了</button>' +
+          '<button type="button" class="btn small" data-action="bought" data-id="' + esc(it.id) + '">買到了</button>' +
           '</div>';
       }).join('') + '</div>' +
       '<pre class="preview" id="shopPreview">' + esc(shopText()) + '</pre>' +
-      '<p class="hint">按「複製清單」後，到 LINE 或購物 App 直接貼上。按「買到了」會把建議數量加回庫存。</p>';
+      '<p class="hint">按「複製清單」後，到 LINE 或購物 App 直接貼上。按「買到了」後輸入實際買到的數量，會加回庫存。</p>';
   }
   function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -669,6 +669,99 @@
     $('#sheet').classList.toggle('locked', !user());
   }
 
+
+  var K_LAST_BUY = 'hs_last_buy_v1';
+  function lastBuyAmt(id) {
+    try {
+      var m = JSON.parse(localStorage.getItem(K_LAST_BUY) || '{}');
+      var n = parseInt(m[id], 10);
+      return n >= 1 ? n : 1;
+    } catch (e) { return 1; }
+  }
+  function saveLastBuyAmt(id, n) {
+    try {
+      var m = JSON.parse(localStorage.getItem(K_LAST_BUY) || '{}');
+      m[id] = n;
+      localStorage.setItem(K_LAST_BUY, JSON.stringify(m));
+    } catch (e) { /* 空間不足時忽略 */ }
+  }
+  function parsePosInt(raw) {
+    var s = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!/^[1-9]\d{0,8}$/.test(s)) return null;
+    var n = parseInt(s, 10);
+    return n >= 1 ? n : null;
+  }
+  function openRestockSheet(id) {
+    var it = data.items.filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    var t = now();
+    var cur = HS.round2(HS.currentQty(it, t));
+    var suggest = HS.suggestBuy(it, t);
+    var prefill = lastBuyAmt(id);
+    var html = '<h2>補貨「' + esc(it.name) + '」</h2>' +
+      '<p class="hint">目前剩 ' + HS.fmtQty(cur) + ' ' + esc(it.unit) +
+        '・建議買 ' + HS.fmtQty(suggest) + ' ' + esc(it.unit) + '</p>' +
+      '<form id="restockForm" autocomplete="off" novalidate>' +
+        '<label>實際買到的數量（' + esc(it.unit) + '）' +
+          '<div class="stepper">' +
+            '<button type="button" data-step="-1" aria-label="減少">−</button>' +
+            '<input name="amt" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required value="' + prefill + '">' +
+            '<button type="button" data-step="1" aria-label="增加">＋</button>' +
+          '</div></label>' +
+        '<p class="field-err" id="restockErr" hidden>請輸入正整數，例如 1、2、3</p>' +
+        '<div class="actions">' +
+          '<button type="button" class="btn" data-action="close">取消</button>' +
+          '<button type="submit" class="btn primary" id="restockSubmit">加回庫存</button>' +
+        '</div></form>';
+    openSheet(html, function (root) {
+      var f = $('#restockForm', root);
+      var inp = f.amt;
+      var err = $('#restockErr', root);
+      var btn = $('#restockSubmit', root);
+      var done = false;
+      setTimeout(function () { inp.focus(); inp.select(); }, 50);
+      var steps = root.querySelectorAll('[data-step]');
+      for (var i = 0; i < steps.length; i++) {
+        steps[i].addEventListener('click', function () {
+          var curN = parsePosInt(inp.value) || 0;
+          var next = curN + Number(this.getAttribute('data-step'));
+          if (next < 1) next = 1;
+          inp.value = String(next);
+          err.hidden = true;
+          inp.classList.remove('invalid');
+        });
+      }
+      f.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (done) return;
+        var amt = parsePosInt(inp.value);
+        if (!amt) {
+          err.hidden = false;
+          inp.classList.add('invalid');
+          inp.focus();
+          return;
+        }
+        err.hidden = true;
+        inp.classList.remove('invalid');
+        done = true;
+        btn.classList.add('busy');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spin" aria-hidden="true"></span>';
+        Sync.push({ type: 'item.adjust', id: id, delta: amt });
+        saveLastBuyAmt(id, amt);
+        setTimeout(function () {
+          btn.classList.remove('busy');
+          btn.classList.add('is-done');
+          btn.textContent = '完成';
+          setTimeout(function () {
+            closeSheet();
+            toast('已加回 ' + HS.fmtQty(amt) + ' ' + it.unit);
+          }, 450);
+        }, 350);
+      });
+    });
+  }
+
   /* ---------- 事件 ---------- */
   function adjust(id, delta) {
     Sync.push({ type: 'item.adjust', id: id, delta: delta });
@@ -692,9 +785,7 @@
       return;
     }
     if (a === 'bought') {
-      var amt = HS.num(el.getAttribute('data-amt'));
-      Sync.push({ type: 'item.adjust', id: id, delta: amt });
-      toast('已加回 ' + HS.fmtQty(amt));
+      openRestockSheet(id);
       return;
     }
     if (a === 'rename-me') { askName(true); return; }

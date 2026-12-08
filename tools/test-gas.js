@@ -199,3 +199,119 @@ console.log('Code.gs 測試全部通過');
   assert.strictEqual(HS.itemSection(again.state.items[0], again.state.spots.find(x => x.id === fr.id)).name, '蔬果室');
 }
 console.log('位置自訂名稱與舊資料升級測試通過');
+
+// 補貨通知：低於門檻只通知一次、補貨後重置、行事曆與觸發條件
+{
+  const n = loadGas({ props: { TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_CHAT_ID: '123' } });
+  const sent = () => n.fetchLog.calls;
+  const events = () => n.calendars['家庭'].events;
+  n.post({ ops: [
+    { opId: 'n1', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: '衛生紙', qty: 10, unit: '包', threshold: 3 } },
+    { opId: 'n2', type: 'item.upsert', id: 'p2', who: 'Adam', patch: { name: '牙膏', qty: 5, unit: '條', threshold: 2 } }
+  ] });
+
+  // 都夠：不通知
+  assert.strictEqual(n.ctx.checkLowStock().notified, 0);
+  assert.strictEqual(sent().length, 0);
+
+  // 衛生紙掉到門檻：通知一則，列出剩餘與門檻，日曆加全天提醒
+  n.post({ ops: [{ opId: 'n3', type: 'item.adjust', id: 'p1', delta: -8, who: 'Adam' }] });
+  let r = n.ctx.checkLowStock();
+  assert.strictEqual(r.notified, 1);
+  assert.strictEqual(sent().length, 1);
+  assert.ok(sent()[0].url.includes('/bottest-token/sendMessage'));
+  assert.strictEqual(sent()[0].body.chat_id, '123');
+  assert.ok(sent()[0].body.text.includes('衛生紙：剩 2包（補貨門檻 3包）'), sent()[0].body.text);
+  assert.ok(!sent()[0].body.text.includes('牙膏'));
+  assert.deepStrictEqual(events().map(e => e.title), ['補貨：衛生紙']);
+  assert.strictEqual(events()[0].start.getTime(), n.ctx.saturdayReminderStart_(Date.now()).getTime(), '提醒排在當週週六早上');
+  assert.strictEqual(events()[0].end - events()[0].start, 30 * 60 * 1000, '長度 30 分鐘');
+  assert.deepStrictEqual(events()[0].reminders, [0], '開始時跳出通知');
+  assert.strictEqual(n.calendars['(default)'].events.length, 0, '有「家庭」日曆就不用預設日曆');
+
+  // 隔天再檢查：還是低，不重複通知、不重複建立提醒
+  n.ctx.checkLowStock();
+  assert.strictEqual(sent().length, 1);
+  assert.strictEqual(events().length, 1);
+
+  // 另一項也掉下去：只通知新的那一項
+  n.post({ ops: [{ opId: 'n4', type: 'item.adjust', id: 'p2', delta: -4, who: 'Adam' }] });
+  n.ctx.checkLowStock();
+  assert.strictEqual(sent().length, 2);
+  assert.ok(sent()[1].body.text.includes('牙膏') && !sent()[1].body.text.includes('衛生紙'));
+  assert.deepStrictEqual(events().map(e => e.title), ['補貨：衛生紙、牙膏'], '同一週的品項併進同一個週六事件');
+
+  // 補貨回到門檻以上：清掉記錄，不通知；再掉下去才會再通知一次
+  n.post({ ops: [{ opId: 'n5', type: 'item.adjust', id: 'p1', delta: 10, who: 'Adam' }] });
+  n.ctx.checkLowStock();
+  assert.strictEqual(sent().length, 2);
+  assert.deepStrictEqual(JSON.parse(n.props.LOW_STOCK_NOTIFIED), ['p2']);
+  n.post({ ops: [{ opId: 'n6', type: 'item.adjust', id: 'p1', delta: -11, who: 'Adam' }] });
+  n.ctx.checkLowStock();
+  assert.strictEqual(sent().length, 3);
+  assert.deepStrictEqual(events().map(e => e.title), ['補貨：衛生紙、牙膏'], '已在標題裡的品項不重複加');
+}
+{
+  // 週六日期：週一～週六用當週週六，週日用下一個週六；一律台北時間 09:00
+  const g2 = loadGas();
+  const sat = ts => g2.ctx.saturdayReminderStart_(Date.parse(ts)).toISOString();
+  assert.strictEqual(sat('2026-12-07T10:00:00+08:00'), '2026-12-12T01:00:00.000Z', '週一→當週週六 09:00');
+  assert.strictEqual(sat('2026-12-11T23:59:00+08:00'), '2026-12-12T01:00:00.000Z', '週五');
+  assert.strictEqual(sat('2026-12-12T20:00:00+08:00'), '2026-12-12T01:00:00.000Z', '週六當天用今天');
+  assert.strictEqual(sat('2026-12-13T00:30:00+08:00'), '2026-12-19T01:00:00.000Z', '週日→下個週六');
+  assert.strictEqual(sat('2026-12-13T23:00:00+08:00'), '2026-12-19T01:00:00.000Z', '週日晚上');
+  assert.strictEqual(sat('2026-12-12T23:30:00Z'), '2026-12-19T01:00:00.000Z', 'UTC 週六深夜＝台北週日');
+  // 該週六已有人手動建立的「補貨：…」事件：併入，不另外建立
+  const n = loadGas({ props: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' } });
+  const start = n.ctx.saturdayReminderStart_(Date.now());
+  n.calendars['家庭'].createEvent('補貨：洗衣精', start, new Date(start.getTime() + 1800000));
+  n.post({ ops: [{ opId: 'w1', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: '電池', qty: 0, unit: '顆', threshold: 1 } }] });
+  n.ctx.checkLowStock();
+  assert.deepStrictEqual(n.calendars['家庭'].events.map(e => e.title), ['補貨：洗衣精、電池']);
+}
+{
+  // Telegram 傳送失敗：不記錄已通知，下次還會再試，且不會先建立日曆提醒
+  const n = loadGas({ props: { TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_CHAT_ID: '123' } });
+  n.post({ ops: [{ opId: 'f1', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: '洗衣精', qty: 0, unit: '瓶', threshold: 1 } }] });
+  n.fetchLog.status = 500;
+  assert.throws(() => n.ctx.checkLowStock(), /Telegram 傳送失敗/);
+  assert.strictEqual(n.calendars['家庭'].events.length, 0);
+  n.fetchLog.status = 200;
+  assert.strictEqual(n.ctx.checkLowStock().notified, 1);
+  assert.strictEqual(n.calendars['家庭'].events.length, 1);
+  // 連線錯誤的訊息不能帶出 token
+  const m = loadGas({ props: { TELEGRAM_BOT_TOKEN: 'secret-xyz', TELEGRAM_CHAT_ID: '1' } });
+  m.fetchLog.fail = true;
+  m.post({ ops: [{ opId: 'f2', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: 'A', qty: 0, unit: '個', threshold: 1 } }] });
+  assert.throws(() => m.ctx.checkLowStock(), e => !String(e.message).includes('secret-xyz'));
+  // 沒設定 token：丟出明確錯誤
+  const u = loadGas();
+  u.post({ ops: [{ opId: 'f3', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: 'A', qty: 0, unit: '個', threshold: 1 } }] });
+  assert.throws(() => u.ctx.checkLowStock(), /尚未設定 Telegram/);
+}
+{
+  // 行事曆：找不到「家庭」退回預設日曆；日曆壞掉時通知照送並補一則警告
+  const calendars = { '(default)': { events: [],
+    createEvent(t) { const ev = { title: t, getTitle: () => t, setTitle() {}, addPopupReminder() {} }; this.events.push(ev); return ev; },
+    getEvents() { return []; } } };
+  const n = loadGas({ calendars, props: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' } });
+  n.post({ ops: [{ opId: 'c1', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: '電池', qty: 0, unit: '顆', threshold: 1 } }] });
+  n.ctx.checkLowStock();
+  assert.deepStrictEqual(calendars['(default)'].events.map(e => e.title), ['補貨：電池']);
+  const broken = loadGas({ props: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' } });
+  broken.calendars['家庭'].broken = true;
+  broken.post({ ops: [{ opId: 'c2', type: 'item.upsert', id: 'p1', who: 'Adam', patch: { name: '電池', qty: 0, unit: '顆', threshold: 1 } }] });
+  assert.strictEqual(broken.ctx.checkLowStock().calendarFailed, 1);
+  assert.strictEqual(broken.fetchLog.calls.length, 2);
+  assert.ok(broken.fetchLog.calls[1].body.text.includes('行事曆提醒沒建立成功'));
+}
+{
+  // 觸發條件：重複執行 setupNotify 只會留下一個每天 8:55 的觸發條件，並傳測試訊息
+  const n = loadGas({ props: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' } });
+  n.ctx.setupNotify();
+  n.ctx.setupNotify();
+  assert.strictEqual(n.triggers.length, 1);
+  assert.deepStrictEqual([n.triggers[0].fn, n.triggers[0].days, n.triggers[0].hour, n.triggers[0].minute, n.triggers[0].tz], ['checkLowStock', 1, 8, 55, 'Asia/Taipei']);
+  assert.ok(n.fetchLog.calls[0].body.text.startsWith('HomeStock 補貨通知已接上 ✅'));
+}
+console.log('補貨通知測試通過');

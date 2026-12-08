@@ -49,10 +49,56 @@ function loadGas(opts = {}) {
     insertSheet: n => (sheets[n] = makeSheet(n))
   };
   let locked = false;
+  // 補貨通知用的模擬服務：指令碼屬性、Telegram 呼叫紀錄、日曆、觸發條件
+  const props = opts.props || {};
+  const fetchLog = opts.fetchLog || { calls: [], status: 200, fail: false };
+  const mkCal = () => ({
+    events: [],
+    createEvent(title, start, end, o) {
+      if (this.broken) throw new Error('cal');
+      const ev = { title, start, end, o, reminders: [], getTitle() { return this.title; }, setTitle(x) { this.title = x; },
+        addPopupReminder(m) { this.reminders.push(m); return this; } };
+      this.events.push(ev);
+      return ev;
+    },
+    getEvents(start, end) {
+      if (this.broken) throw new Error('cal');
+      return this.events.filter(e => e.start < end && e.end > start);
+    }
+  });
+  const calendars = opts.calendars || { '家庭': mkCal(), '(default)': mkCal() };
+  const triggers = opts.triggers || [];
   const ctx = {
     console, JSON, Math, Date, Object, Array, String, Number, isFinite, parseFloat, parseInt, isNaN,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: () => ss },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => null }) },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: k => (k in props ? props[k] : null),
+      setProperty: (k, v) => { props[k] = String(v); }
+    }) },
+    UrlFetchApp: {
+      fetch: (url, o) => {
+        if (fetchLog.fail) throw new Error('network down ' + url);
+        fetchLog.calls.push({ url, body: JSON.parse(o.payload) });
+        return { getResponseCode: () => fetchLog.status };
+      }
+    },
+    CalendarApp: {
+      getCalendarsByName: n => (calendars[n] ? [calendars[n]] : []),
+      getDefaultCalendar: () => calendars['(default)']
+    },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.slice(),
+      deleteTrigger: t => { triggers.splice(triggers.indexOf(t), 1); },
+      newTrigger: fn => {
+        const t = { fn, getHandlerFunction: () => fn };
+        const b = {
+          timeBased: () => b, everyDays: n => { t.days = n; return b; }, atHour: h => { t.hour = h; return b; },
+          nearMinute: m => { t.minute = m; return b; }, inTimezone: z => { t.tz = z; return b; },
+          create: () => { triggers.push(t); return t; }
+        };
+        return b;
+      }
+    },
     LockService: { getScriptLock: () => ({ waitLock() { if (locked) throw new Error('locked'); locked = true; }, releaseLock() { locked = false; } }) },
     ContentService: {
       MimeType: { JSON: 'json', TEXT: 'text' },
@@ -64,7 +110,7 @@ function loadGas(opts = {}) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(opts.file || path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx, { filename: 'Code.gs' });
   return {
-    ctx, sheets,
+    ctx, sheets, props, fetchLog, calendars, triggers,
     get: () => JSON.parse(ctx.doGet({ parameter: {} }).content),
     post: body => JSON.parse(ctx.doPost({ postData: { contents: typeof body === 'string' ? body : JSON.stringify(body) } }).content)
   };
